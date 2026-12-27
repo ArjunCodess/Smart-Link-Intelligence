@@ -21,6 +21,8 @@ from werkzeug.utils import secure_filename
 from decorators import login_required, login_or_admin_required
 from database import query_db, execute_db, get_user_preferences, visit_retention_clause
 from config import ADMIN_SESSION_KEY, DATABASE, MEMBERSHIP_TIERS, RETURNING_WINDOW_HOURS, MULTI_CLICK_THRESHOLD, UPLOAD_FOLDER, ALLOWED_EXTENSIONS
+
+ALLOWED_BEHAVIOR_RULES = frozenset({"standard", "progression", "password_protected"})
 from utils import (
     generate_code, utcnow, get_link_password_hash, ensure_session, 
     get_client_ip, hash_value, detect_region, detect_device, 
@@ -301,6 +303,9 @@ def create():
 
     # Enforce Feature Restrictions for Free Users
     requested_rule = data.get("behavior_rule") or preferences["default_behavior"]
+    if requested_rule not in ALLOWED_BEHAVIOR_RULES:
+        flash("Invalid behavior rule", "danger")
+        return redirect(url_for("main.index"))
     data["behavior_rule"] = requested_rule
     if user_tier == "free" and requested_rule in ["progression", "password_protected"]:
         data["behavior_rule"] = "standard"
@@ -368,7 +373,11 @@ def create():
     
     # Fallback to preview_image_url if no file was uploaded
     if not preview_image and data.get("preview_image_url"):
-        preview_image = data.get("preview_image_url").strip()
+        cleaned_preview, preview_error = _clean_preview_image(data.get("preview_image_url"))
+        if preview_error:
+            flash(preview_error, "danger")
+            return redirect(url_for("main.index"))
+        preview_image = cleaned_preview
 
     now = utcnow()
     try:
@@ -1469,6 +1478,7 @@ def delete_link(link_id):
         execute_db("DELETE FROM ad_impressions WHERE link_id = ?", [link_id])
         # Delete the link
         execute_db("DELETE FROM links WHERE id = ?", [link_id])
+        _cleanup_unused_preview_image(link["preview_image"] if "preview_image" in link.keys() else None)
         
         track_user_activity(g.user["id"], "delete_link", f"Deleted link: {link['code']}")
         return jsonify({"success": True, "message": f"Link '{link['code']}' has been deleted successfully"})
@@ -1562,6 +1572,37 @@ def _clean_preview_image(value):
     if cleaned != secure_filename(cleaned):
         return None, "Preview image URL must be an http:// or https:// URL"
     return cleaned, None
+
+
+def _cleanup_unused_preview_image(preview_image):
+    """Remove a local preview upload when no remaining link still references it."""
+    if not preview_image or not isinstance(preview_image, str):
+        return
+    cleaned = preview_image.strip()
+    if not cleaned or "://" in cleaned:
+        return
+    safe_name = os.path.basename(cleaned)
+    if safe_name != cleaned:
+        return
+    remaining = query_db(
+        "SELECT 1 FROM links WHERE preview_image = ? LIMIT 1",
+        [cleaned],
+        one=True,
+    )
+    if remaining:
+        return
+    upload_folder = current_app.config.get("UPLOAD_FOLDER") or UPLOAD_FOLDER
+    if not upload_folder:
+        return
+    full_path = os.path.abspath(os.path.join(upload_folder, safe_name))
+    upload_root = os.path.abspath(upload_folder)
+    try:
+        if os.path.commonpath([full_path, upload_root]) != upload_root:
+            return
+    except ValueError:
+        return
+    if os.path.isfile(full_path):
+        os.remove(full_path)
 
 
 # Link pause / resume route (#61)
@@ -1675,6 +1716,9 @@ def update_link():
         # Check Membership Limits for Behavior Rules
         user_dict = dict(g.user) if g.user else {}
         user_tier = user_dict.get("membership_tier", "free")
+
+        if behavior_rule and behavior_rule not in ALLOWED_BEHAVIOR_RULES:
+            return jsonify({"success": False, "message": "Invalid behavior rule"}), 400
         
         # Enforce Feature Restrictions for Free Users
         if user_tier == "free" and behavior_rule in ["progression", "password_protected"]:
