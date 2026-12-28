@@ -364,10 +364,15 @@ def create():
         security_profile_id = None
 
     # Handle password protection
-    password = data.get("password")
-    password_hash = None
-    if password:
-        password_hash = generate_password_hash(password)
+    password = data.get("password") or ""
+    if not isinstance(password, str):
+        flash("Password must be text", "danger")
+        return redirect(url_for("main.index"))
+    password = password.strip()
+    if data["behavior_rule"] == "password_protected" and not password:
+        flash("A password is required for password-protected links", "danger")
+        return redirect(url_for("main.index"))
+    password_hash = generate_password_hash(password) if password else None
 
     # Handle social share preview image / logo upload
     preview_image = None
@@ -1730,10 +1735,14 @@ def update_link():
             
         behavior_rule = data.get("behavior_rule")
         password = data.get("password")
+        if password is not None and not isinstance(password, str):
+            return jsonify({"success": False, "message": "Password must be a string"}), 400
+        if isinstance(password, str):
+            password = password.strip()
         
         # Verify ownership
         link = query_db(
-            "SELECT user_id, code, primary_url, behavior_rule FROM links WHERE id = ?",
+            "SELECT user_id, code, primary_url, behavior_rule, password_hash FROM links WHERE id = ?",
             [link_id],
             one=True,
         )
@@ -1782,15 +1791,18 @@ def update_link():
             update_values.append(behavior_rule)
             
             # clear specific fields based on rule
-            if behavior_rule == "standard":
+            if behavior_rule != "password_protected":
                 update_fields.append("password_hash = NULL")
-            elif behavior_rule == "password_protected":
-                # Password handling
+            else:
                 if password:
-                    from werkzeug.security import generate_password_hash
                     password_hash = generate_password_hash(password)
                     update_fields.append("password_hash = ?")
                     update_values.append(password_hash)
+                elif not link["password_hash"]:
+                    return jsonify({
+                        "success": False,
+                        "message": "A password is required for password-protected links",
+                    }), 400
         
         if max_clicks_present:
             update_fields.append("max_clicks = ?")
