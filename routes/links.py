@@ -642,9 +642,6 @@ def _link_expiry_response(link):
         if click_count >= max_clicks:
             return _link_unavailable_response("This link has reached its click limit and has expired.")
 
-    if link["state"] == "Inactive":
-        return _link_unavailable_response("This link is no longer active.")
-
     return None
 
 
@@ -776,6 +773,9 @@ def redirect_link(code):
     ddos_response = _ddos_protection_response(link, code, link_owner)
     if ddos_response is not None:
         return ddos_response
+
+    if link["state"] == "Inactive":
+        return _link_unavailable_response("This link is no longer active.")
 
     sess_id = ensure_session()
     user_agent = request.headers.get("User-Agent", "unknown")[:255]
@@ -1059,6 +1059,9 @@ def password_protected(code):
         ddos_response = _ddos_protection_response(link, code, _link_owner(link))
         if ddos_response is not None:
             return ddos_response
+
+        if link["state"] == "Inactive":
+            return _link_unavailable_response("This link is no longer active.")
 
         if request.method == "POST":
             from rate_limiter import (
